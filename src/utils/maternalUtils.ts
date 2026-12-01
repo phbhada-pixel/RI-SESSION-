@@ -492,9 +492,10 @@ export function validateTdDoseForEpisode(params: {
 
   const already = epRecords.find((r) => r.serviceCode === params.serviceCode);
   if (already) {
+    const dateLabel = already.visitDate || already.sessionDate || 'मागील नोंद (दिनांक नाही)';
     return {
       ok: false,
-      error: `या गर्भधारणेमध्ये ${params.serviceCode.replace('_', '-')} डोस आधीच (${already.visitDate || already.sessionDate}) नोंदवला गेला आहे. डुप्लिकेट Td डोस नोंदवता येत नाही.`,
+      error: `या गर्भधारणेमध्ये ${params.serviceCode.replace('_', '-')} डोस आधीच (${dateLabel}) नोंदवला गेला आहे. डुप्लिकेट Td डोस नोंदवता येत नाही.`,
     };
   }
 

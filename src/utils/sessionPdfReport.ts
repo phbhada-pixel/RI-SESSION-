@@ -467,7 +467,12 @@ export function downloadDetailedSessionExcel(report: DetailedSessionReportData) 
       r.previousDoses.length === 0
         ? 'मागील लस नाही'
         : r.previousDoses
-            .map((d) => `${d.doseName} (${formatDDMMYYYY(d.administeredDate)})`)
+            .map(
+              (d) =>
+                `${d.doseName} (${
+                  d.administeredDate ? formatDDMMYYYY(d.administeredDate) : 'मागील · दिनांक नाही'
+                })`
+            )
             .join(', '),
       r.remarks || '-',
     ]),
@@ -1248,7 +1253,16 @@ export async function generateDetailedSessionPDFBlob(
             : r.notDueDoses.map((d) => d.schedule.doseName).join(', '),
           [
             r.previousDoses.length > 0
-              ? `मागील: ${r.previousDoses.map((p) => `${p.doseName} (${formatDDMMYYYY(p.administeredDate)})`).join(', ')}`
+              ? `मागील: ${r.previousDoses
+                  .map(
+                    (p) =>
+                      `${p.doseName} (${
+                        p.administeredDate
+                          ? formatDDMMYYYY(p.administeredDate)
+                          : 'मागील · दिनांक नाही'
+                      })`
+                  )
+                  .join(', ')}`
               : 'मागील लस नाही',
             r.remarks ? `शेरा: ${r.remarks}` : '',
           ]
@@ -1605,10 +1619,12 @@ export async function generateBeneficiaryConsolidatedPDFBlob(
     ensureVisitBucket(sb.sessionId, p.sessionDate || sb.addedAt.slice(0, 10), sb.villageId, sb.subcentreId);
   }
   for (const v of benVaccinations) {
+    if (!v.sessionId && !v.administeredDate) continue;
     const b = ensureVisitBucket(v.sessionId, v.administeredDate, v.villageId, v.subcentreId);
     b.servicesSummary.push(v.doseName);
   }
   for (const c of benCheckups) {
+    if (!c.sessionId && !c.visitDate && !c.sessionDate) continue;
     const b = ensureVisitBucket(c.sessionId, c.visitDate || c.sessionDate, c.villageId, c.subcentreId);
     b.servicesSummary.push(
       `${c.serviceName.split('(')[0].trim()}${c.serviceValue ? `: ${c.serviceValue}` : ''}`
@@ -1902,9 +1918,11 @@ export async function generateBeneficiaryConsolidatedPDFBlob(
               String(idx + 1),
               rec.doseName,
               rec.vaccineName,
-              formatDDMMYYYY(rec.administeredDate),
+              rec.administeredDate
+                ? formatDDMMYYYY(rec.administeredDate)
+                : 'मागील (दिनांक नाही)',
               rec.batchNumber || '-',
-              `${p.placeText}\n(${p.sessionCode})`,
+              rec.sessionId ? `${p.placeText}\n(${p.sessionCode})` : 'मागील नोंद',
               `${rec.staffName || '-'}${rec.remarks ? `\nशेरा: ${rec.remarks}` : ''}`,
             ];
           })

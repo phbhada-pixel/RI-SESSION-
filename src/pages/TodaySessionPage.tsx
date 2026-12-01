@@ -12,6 +12,7 @@ import {
   Edit,
   Eye,
   HeartPulse,
+  History,
   Lock,
   PlusCircle,
   Save,
@@ -69,6 +70,10 @@ import { SearchableSelect } from '../components/SearchableSelect';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { PageHeader } from '../components/PageHeader';
 import { Toast } from '../components/Toast';
+import {
+  PreviousTdCode,
+  PreviousVaccinationTickSection,
+} from '../components/PreviousVaccinationTickSection';
 
 type ActiveActionMode = 'NONE' | 'NEW_BENEFICIARY' | 'SELECT_EXISTING';
 
@@ -98,6 +103,8 @@ export const TodaySessionPage: React.FC = () => {
     updateBeneficiary,
     createPregnancyEpisode,
     administerVaccineDoses,
+    recordPreviousChildVaccinations,
+    recordPreviousMaternalTdDoses,
     recordMaternalServices,
     completeSession,
   } = useSheetData();
@@ -131,6 +138,11 @@ export const TodaySessionPage: React.FC = () => {
   const [doseModalAncValue, setDoseModalAncValue] = useState<Record<string, string>>({});
   const [doseModalAncBatch, setDoseModalAncBatch] = useState<Record<string, string>>({});
   const [doseModalChildVitals, setDoseModalChildVitals] = useState<Record<string, string>>({});
+  const [showModalPrevVacc, setShowModalPrevVacc] = useState(false);
+  const [modalPrevChildIds, setModalPrevChildIds] = useState<string[]>([]);
+  const [modalPrevWomanTdCodes, setModalPrevWomanTdCodes] = useState<PreviousTdCode[]>([]);
+  const [showSection3BPrevTd, setShowSection3BPrevTd] = useState(false);
+  const [section3BPrevTdCodes, setSection3BPrevTdCodes] = useState<PreviousTdCode[]>([]);
 
   // --- Option A: Inline New Beneficiary Registration State ---
   const [newBenType, setNewBenType] = useState<BeneficiaryType>('CHILD');
@@ -155,6 +167,8 @@ export const TodaySessionPage: React.FC = () => {
   const [newFacilityType, setNewFacilityType] = useState<DeliveryFacilityType>('Government');
   const [newHospitalName, setNewHospitalName] = useState('');
   const [newGravida, setNewGravida] = useState('');
+  const [newPrevChildScheduleIds, setNewPrevChildScheduleIds] = useState<string[]>([]);
+  const [newPrevWomanTdCodes, setNewPrevWomanTdCodes] = useState<PreviousTdCode[]>([]);
 
   const [newFormError, setNewFormError] = useState('');
   const [confirmRegisterOpen, setConfirmRegisterOpen] = useState(false);
@@ -323,7 +337,15 @@ export const TodaySessionPage: React.FC = () => {
     setDoseModalAncValue({});
     setDoseModalAncBatch({});
     setDoseModalChildVitals({});
+    setShowModalPrevVacc(false);
+    setModalPrevChildIds([]);
+    setModalPrevWomanTdCodes([]);
   }, [doseModalTarget?.beneficiary.id]);
+
+  useEffect(() => {
+    setShowSection3BPrevTd(false);
+    setSection3BPrevTdCodes([]);
+  }, [activeMaternalBenId]);
 
   // Support opening Dose Modal directly via ?recordBenId=... query param
   useEffect(() => {
@@ -857,14 +879,38 @@ export const TodaySessionPage: React.FC = () => {
             }
           : undefined
       );
+      let prevSavedCount = 0;
+      if (newBenType === 'CHILD' && newPrevChildScheduleIds.length > 0) {
+        const pickedSchedules = db.vaccineSchedule.filter((s) =>
+          newPrevChildScheduleIds.includes(s.id)
+        );
+        const savedPrev = await recordPreviousChildVaccinations(res.beneficiary, pickedSchedules);
+        prevSavedCount = savedPrev.length;
+      } else if (
+        newBenType === 'PREGNANT_WOMAN' &&
+        res.episode &&
+        newPrevWomanTdCodes.length > 0
+      ) {
+        const savedPrev = await recordPreviousMaternalTdDoses(
+          res.beneficiary,
+          res.episode,
+          newPrevWomanTdCodes
+        );
+        prevSavedCount = savedPrev.length;
+      }
+
       if (newBenType === 'PREGNANT_WOMAN') {
         setActiveMaternalBenId(res.beneficiary.id);
       }
       setToast({
         msg:
           newBenType === 'PREGNANT_WOMAN'
-            ? `नवीन गरोदर माता (${res.beneficiary.beneficiaryCode} · ${res.episode?.episodeCode || ''}) नोंदवली आणि सत्रात समाविष्ट केली.`
-            : `नवीन बालक (${res.beneficiary.beneficiaryCode}) नोंदवला आणि आजच्या सत्रात समाविष्ट केला.`,
+            ? `नवीन गरोदर माता (${res.beneficiary.beneficiaryCode} · ${res.episode?.episodeCode || ''}) नोंदवली${
+                prevSavedCount > 0 ? ` व ${prevSavedCount} मागील Td डोस जतन झाले` : ''
+              }.`
+            : `नवीन बालक (${res.beneficiary.beneficiaryCode}) नोंदवला${
+                prevSavedCount > 0 ? ` व ${prevSavedCount} मागील डोस जतन झाले` : ''
+              }.`,
         type: 'success',
       });
       setNewChildName('');
@@ -881,6 +927,8 @@ export const TodaySessionPage: React.FC = () => {
       setNewEddDate('');
       setNewHospitalName('');
       setNewGravida('');
+      setNewPrevChildScheduleIds([]);
+      setNewPrevWomanTdCodes([]);
       setConfirmRegisterOpen(false);
       setActionMode('NONE');
       // Immediately open Today's Session Dose / Service Screen for the newly registered beneficiary
@@ -1168,6 +1216,47 @@ export const TodaySessionPage: React.FC = () => {
         type: 'success',
       });
       setDoseModalTarget(null);
+    } catch (err) {
+      setToast({ msg: err instanceof Error ? err.message : 'त्रुटी आली.', type: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSavePrevChildVacc = async (targetBen: Beneficiary) => {
+    if (!db || modalPrevChildIds.length === 0) return;
+    setBusy(true);
+    try {
+      const picked = db.vaccineSchedule.filter((s) => modalPrevChildIds.includes(s.id));
+      const saved = await recordPreviousChildVaccinations(targetBen, picked);
+      setModalPrevChildIds([]);
+      setShowModalPrevVacc(false);
+      setToast({
+        msg: `${targetBen.childName} यांचे ${saved.length} मागील डोस जतन झाले — पुढील देय डोस आता सक्रिय आहेत!`,
+        type: 'success',
+      });
+    } catch (err) {
+      setToast({ msg: err instanceof Error ? err.message : 'त्रुटी आली.', type: 'error' });
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const handleSavePrevWomanTd = async (
+    targetBen: Beneficiary,
+    episode: PregnancyEpisode,
+    codes: PreviousTdCode[],
+    onDone: () => void
+  ) => {
+    if (codes.length === 0) return;
+    setBusy(true);
+    try {
+      const saved = await recordPreviousMaternalTdDoses(targetBen, episode, codes);
+      onDone();
+      setToast({
+        msg: `${targetBen.childName} यांचे ${saved.length} मागील Td डोस जतन झाले — पुढील Td डोस आता सक्रिय आहे!`,
+        type: 'success',
+      });
     } catch (err) {
       setToast({ msg: err instanceof Error ? err.message : 'त्रुटी आली.', type: 'error' });
     } finally {
@@ -1918,6 +2007,28 @@ export const TodaySessionPage: React.FC = () => {
             </div>
           )}
 
+          {/* Previous Vaccination Tick-Mark Section (Date Not Required) */}
+          <div className="pt-3 border-t border-slate-200">
+            {newBenType === 'CHILD' ? (
+              <PreviousVaccinationTickSection
+                mode="CHILD"
+                compact
+                schedules={db.vaccineSchedule}
+                selectedIds={newPrevChildScheduleIds}
+                onChangeSelectedIds={setNewPrevChildScheduleIds}
+                title="आधी घेतलेले लसीकरण टिकमार्क करा (ऐच्छिक — दिनांक आवश्यक नाही)"
+              />
+            ) : (
+              <PreviousVaccinationTickSection
+                mode="PREGNANT_WOMAN"
+                compact
+                selectedCodes={newPrevWomanTdCodes}
+                onChangeSelectedCodes={setNewPrevWomanTdCodes}
+                title="आधी घेतलेले Td लसीकरण टिकमार्क करा (ऐच्छिक — दिनांक आवश्यक नाही)"
+              />
+            )}
+          </div>
+
             </div>
 
             <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">
@@ -2590,7 +2701,11 @@ export const TodaySessionPage: React.FC = () => {
                             <ul className="space-y-0.5">
                               {previousDoses.map((pd) => (
                                 <li key={pd.id}>
-                                  {pd.doseName} ({formatDDMMYYYY(pd.administeredDate)})
+                                  {pd.doseName} (
+                                  {pd.administeredDate
+                                    ? formatDDMMYYYY(pd.administeredDate)
+                                    : 'मागील · दिनांक नाही'}
+                                  )
                                 </li>
                               ))}
                             </ul>
@@ -3200,94 +3315,165 @@ export const TodaySessionPage: React.FC = () => {
                         )}
 
                         {/* Group 2: Td Vaccination, IFA/Calcium & Additional Services */}
-                        {otherMaternalCatalog.length > 0 && (
-                          <div className="space-y-2">
-                            <div className="text-xs font-bold text-slate-800">
-                              ब. Td लसीकरण, IFA / कॅल्शियम व इतर सेवा
-                            </div>
-                            <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
-                              {otherMaternalCatalog.map((svc) => {
-                                const key = `${ben.id}_${svc.serviceCode}`;
-                                const alreadyDone = alreadyRecordedCodes.has(svc.serviceCode);
-                                const checked = Boolean(selectedAnc[key]);
-                                const prevRec = latestByCode.get(svc.serviceCode);
-                                const isEpisodeTd = svc.serviceCode.startsWith('TD_');
-
-                                return (
-                                  <div
-                                    key={svc.serviceCode}
-                                    className={`p-2.5 rounded-lg border space-y-1.5 ${
-                                      alreadyDone
-                                        ? 'bg-emerald-50/40 border-emerald-200 opacity-80'
-                                        : checked
-                                          ? 'bg-teal-50 border-teal-400'
-                                          : 'bg-slate-50 border-slate-200'
-                                    }`}
+                        {otherMaternalCatalog.length > 0 && (() => {
+                          const episodeTdCodes = new Set(
+                            [...todayServices, ...previousServices]
+                              .filter((s) => s.serviceCode.startsWith('TD_'))
+                              .map((s) => s.serviceCode)
+                          );
+                          return (
+                            <div className="space-y-2.5">
+                              <div className="flex flex-wrap items-center justify-between gap-2">
+                                <div className="text-xs font-bold text-slate-800">
+                                  ब. Td लसीकरण, IFA / कॅल्शियम व इतर सेवा
+                                </div>
+                                {canModifySession && episode && (
+                                  <button
+                                    type="button"
+                                    onClick={() => setShowSection3BPrevTd((p) => !p)}
+                                    className="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg border border-amber-300 bg-amber-50 hover:bg-amber-100 text-amber-900 text-[11px] font-semibold"
                                   >
-                                    <label className="flex items-start gap-2 cursor-pointer font-medium text-slate-900">
-                                      <input
-                                        type="checkbox"
-                                        disabled={alreadyDone}
-                                        checked={alreadyDone || checked}
-                                        onChange={() =>
-                                          setSelectedAnc((prev) => ({
-                                            ...prev,
-                                            [key]: !prev[key],
-                                          }))
-                                        }
-                                        className="w-4 h-4 mt-0.5 accent-teal-700"
-                                      />
-                                      <span className="flex-1">
-                                        <span className="block">{svc.serviceName}</span>
-                                        {prevRec && (
-                                          <span
-                                            className={`block text-[11px] font-normal mt-0.5 ${
-                                              isEpisodeTd ? 'text-teal-800 font-semibold' : 'text-slate-600'
-                                            }`}
-                                          >
-                                            {isEpisodeTd
-                                              ? `आधी दिलेले: दि. ${formatDDMMYYYY(prevRec.visitDate)}${
-                                                  prevRec.batchNumber ? ` (${prevRec.batchNumber})` : ''
-                                                }`
-                                              : `मागील: ${prevRec.serviceValue} (${formatDDMMYYYY(prevRec.visitDate)})`}
-                                          </span>
-                                        )}
-                                      </span>
-                                    </label>
-                                    {checked && !alreadyDone && (
-                                      <div className="flex flex-wrap gap-1.5 pl-6">
-                                        <input
-                                          value={ancValueByKey[key] || ''}
-                                          onChange={(e) =>
-                                            setAncValueByKey((p) => ({
-                                              ...p,
-                                              [key]: e.target.value,
-                                            }))
-                                          }
-                                          placeholder={svc.unit ? `मापन (${svc.unit})` : 'नोंद / तपशील'}
-                                          className="flex-1 min-w-[100px] bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
-                                        />
-                                        {svc.requiresBatchNumber && (
+                                    <History className="w-3.5 h-3.5" />
+                                    {showSection3BPrevTd
+                                      ? 'मागील Td टिकमार्क लपवा'
+                                      : '+ मागील Td लसीकरण टिक करा (दिनांक नाही)'}
+                                  </button>
+                                )}
+                              </div>
+
+                              {showSection3BPrevTd && canModifySession && episode && (
+                                <PreviousVaccinationTickSection
+                                  mode="PREGNANT_WOMAN"
+                                  compact
+                                  alreadyRecordedCodes={Array.from(episodeTdCodes)}
+                                  selectedCodes={section3BPrevTdCodes}
+                                  onChangeSelectedCodes={setSection3BPrevTdCodes}
+                                  saving={busy}
+                                  onSave={() =>
+                                    handleSavePrevWomanTd(ben, episode, section3BPrevTdCodes, () => {
+                                      setSection3BPrevTdCodes([]);
+                                      setShowSection3BPrevTd(false);
+                                    })
+                                  }
+                                />
+                              )}
+
+                              <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2 text-xs">
+                                {otherMaternalCatalog.map((svc) => {
+                                  const key = `${ben.id}_${svc.serviceCode}`;
+                                  const isEpisodeTd = svc.serviceCode.startsWith('TD_');
+                                  const alreadyDoneToday = alreadyRecordedCodes.has(svc.serviceCode);
+                                  const alreadyDoneInEpisode =
+                                    isEpisodeTd && episodeTdCodes.has(svc.serviceCode);
+                                  const td2NeedsTd1 =
+                                    svc.serviceCode === 'TD_2' && !episodeTdCodes.has('TD_1');
+                                  const isDisabled =
+                                    alreadyDoneToday || alreadyDoneInEpisode || td2NeedsTd1;
+                                  const checked = Boolean(selectedAnc[key]);
+                                  const prevRec = latestByCode.get(svc.serviceCode);
+
+                                  return (
+                                    <div
+                                      key={svc.serviceCode}
+                                      className={`p-2.5 rounded-lg border space-y-1.5 ${
+                                        alreadyDoneToday || alreadyDoneInEpisode
+                                          ? 'bg-emerald-50/40 border-emerald-200 opacity-85'
+                                          : td2NeedsTd1
+                                            ? 'bg-slate-100 border-slate-200 opacity-75'
+                                            : checked
+                                              ? 'bg-teal-50 border-teal-400'
+                                              : 'bg-slate-50 border-slate-200'
+                                      }`}
+                                    >
+                                      <label
+                                        className={`flex items-start gap-2 font-medium ${
+                                          isDisabled
+                                            ? 'cursor-not-allowed text-slate-500'
+                                            : 'cursor-pointer text-slate-900'
+                                        }`}
+                                      >
+                                        {td2NeedsTd1 ? (
+                                          <Lock className="w-4 h-4 mt-0.5 text-slate-400 shrink-0" />
+                                        ) : (
                                           <input
-                                            value={ancBatchByKey[key] || ''}
+                                            type="checkbox"
+                                            disabled={isDisabled}
+                                            checked={alreadyDoneToday || alreadyDoneInEpisode || checked}
+                                            onChange={() =>
+                                              setSelectedAnc((prev) => ({
+                                                ...prev,
+                                                [key]: !prev[key],
+                                              }))
+                                            }
+                                            className="w-4 h-4 mt-0.5 accent-teal-700"
+                                          />
+                                        )}
+                                        <span className="flex-1">
+                                          <span className="block">{svc.serviceName}</span>
+                                          {td2NeedsTd1 && (
+                                            <span className="block text-[11px] text-amber-800 font-normal mt-0.5">
+                                              आधी मागील Td-1 टिक करा — मग Td-2 सक्रिय होईल
+                                            </span>
+                                          )}
+                                          {prevRec && (
+                                            <span
+                                              className={`block text-[11px] font-normal mt-0.5 ${
+                                                isEpisodeTd
+                                                  ? 'text-emerald-800 font-semibold'
+                                                  : 'text-slate-600'
+                                              }`}
+                                            >
+                                              {isEpisodeTd
+                                                ? `✓ आधी दिलेले: ${
+                                                    prevRec.visitDate
+                                                      ? `दि. ${formatDDMMYYYY(prevRec.visitDate)}`
+                                                      : 'मागील (दिनांक नाही)'
+                                                  }${prevRec.batchNumber ? ` (${prevRec.batchNumber})` : ''}`
+                                                : `मागील: ${prevRec.serviceValue} (${formatDDMMYYYY(prevRec.visitDate)})`}
+                                            </span>
+                                          )}
+                                          {alreadyDoneToday && (
+                                            <span className="block text-[11px] text-emerald-700 font-semibold mt-0.5">
+                                              ✓ आज जतन झाले
+                                            </span>
+                                          )}
+                                        </span>
+                                      </label>
+                                      {checked && !isDisabled && (
+                                        <div className="flex flex-wrap gap-1.5 pl-6">
+                                          <input
+                                            value={ancValueByKey[key] || ''}
                                             onChange={(e) =>
-                                              setAncBatchByKey((p) => ({
+                                              setAncValueByKey((p) => ({
                                                 ...p,
                                                 [key]: e.target.value,
                                               }))
                                             }
-                                            placeholder="बॅच क्र."
-                                            className="w-24 bg-white border border-slate-300 rounded px-2 py-1 text-[11px] font-mono-tabular"
+                                            placeholder={svc.unit ? `मापन (${svc.unit})` : 'नोंद / तपशील'}
+                                            className="flex-1 min-w-[100px] bg-white border border-slate-300 rounded px-2 py-1 text-[11px]"
                                           />
-                                        )}
-                                      </div>
-                                    )}
-                                  </div>
-                                );
-                              })}
+                                          {svc.requiresBatchNumber && (
+                                            <input
+                                              value={ancBatchByKey[key] || ''}
+                                              onChange={(e) =>
+                                                setAncBatchByKey((p) => ({
+                                                  ...p,
+                                                  [key]: e.target.value,
+                                                }))
+                                              }
+                                              placeholder="बॅच क्र."
+                                              className="w-24 bg-white border border-slate-300 rounded px-2 py-1 text-[11px] font-mono-tabular"
+                                            />
+                                          )}
+                                        </div>
+                                      )}
+                                    </div>
+                                  );
+                                })}
+                              </div>
                             </div>
-                          </div>
-                        )}
+                          );
+                        })()}
 
                         <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pt-2 border-t border-slate-100">
                           <div className="flex-1 max-w-md">
@@ -3660,6 +3846,41 @@ export const TodaySessionPage: React.FC = () => {
                     </div>
                   )}
 
+                  {/* Quick Previous Vaccination Tick-Mark Panel (No Date Required) */}
+                  <div className="space-y-2">
+                    <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                      <div className="text-xs text-amber-950">
+                        <span className="font-bold">बालक २ रा / ३ रा डोस घेण्यासाठी आले आहे का?</span>{' '}
+                        <span className="text-amber-900">
+                          आधीचे घेतलेले डोस टिकमार्क करा (दिनांक आवश्यक नाही) — पुढील डोस लगेच सक्रिय होईल.
+                        </span>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => setShowModalPrevVacc((p) => !p)}
+                        className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap"
+                      >
+                        <History className="w-3.5 h-3.5" />
+                        {showModalPrevVacc
+                          ? 'मागील लसीकरण बंद करा'
+                          : 'मागील लसीकरण टिक करा (दिनांक नाही)'}
+                      </button>
+                    </div>
+
+                    {showModalPrevVacc && (
+                      <PreviousVaccinationTickSection
+                        mode="CHILD"
+                        compact
+                        schedules={db.vaccineSchedule}
+                        alreadyRecordedIds={benRecords.map((r) => r.scheduleId)}
+                        selectedIds={modalPrevChildIds}
+                        onChangeSelectedIds={setModalPrevChildIds}
+                        saving={busy}
+                        onSave={() => handleSavePrevChildVacc(liveBen)}
+                      />
+                    )}
+                  </div>
+
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div>
                       <h4 className="text-sm font-bold text-slate-900">
@@ -3989,97 +4210,181 @@ export const TodaySessionPage: React.FC = () => {
                   <div className="p-4 bg-amber-50 border border-amber-200 rounded-lg text-xs text-amber-900">
                     या मातेचे सक्रिय गर्भधारणा प्रकरण (MC/EDD) अद्याप जोडलेले नाही. मुख्य पानावर '+ गर्भधारणा प्रकरण जोडा' वापरून जोडा.
                   </div>
-                ) : (
-                  <>
-                    <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
-                      {activeMaternalCatalog.map((svc) => {
-                        const alreadyDone = alreadyRecordedCodes.has(svc.serviceCode);
-                        const checked = Boolean(doseModalAncChecked[svc.serviceCode]);
-                        const prevRec = prevModalServiceMap.get(svc.serviceCode);
-                        return (
-                          <div
-                            key={svc.serviceCode}
-                            className={`p-3 rounded-xl border space-y-2 ${
-                              alreadyDone
-                                ? 'bg-emerald-50/60 border-emerald-200'
-                                : checked
-                                  ? 'bg-teal-50 border-teal-500'
-                                  : 'bg-white border-slate-200'
-                            }`}
+                ) : (() => {
+                  const episodeTdCodes = new Set(
+                    recs.filter((r) => r.serviceCode.startsWith('TD_')).map((r) => r.serviceCode)
+                  );
+                  return (
+                    <>
+                      {/* Quick Previous Td Tick-Mark Panel (No Date Required) */}
+                      <div className="space-y-2">
+                        <div className="flex flex-wrap items-center justify-between gap-2 p-3 rounded-xl bg-amber-50/70 border border-amber-200">
+                          <div className="text-xs text-amber-950">
+                            <span className="font-bold">माता Td-2 डोससाठी आली आहे का?</span>{' '}
+                            <span className="text-amber-900">
+                              आधीचा Td-1 टिक करा (दिनांक आवश्यक नाही) — Td-2 डोस लगेच सक्रिय होईल.
+                            </span>
+                          </div>
+                          <button
+                            type="button"
+                            onClick={() => setShowModalPrevVacc((p) => !p)}
+                            className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg bg-amber-700 hover:bg-amber-800 text-white text-xs font-semibold whitespace-nowrap"
                           >
-                            <label className="flex items-start gap-2 cursor-pointer font-medium text-slate-900">
-                              <input
-                                type="checkbox"
-                                disabled={alreadyDone}
-                                checked={alreadyDone || checked}
-                                onChange={() =>
-                                  setDoseModalAncChecked((prev) => ({
-                                    ...prev,
-                                    [svc.serviceCode]: !prev[svc.serviceCode],
-                                  }))
+                            <History className="w-3.5 h-3.5" />
+                            {showModalPrevVacc
+                              ? 'मागील Td बंद करा'
+                              : 'मागील Td टिक करा (दिनांक नाही)'}
+                          </button>
+                        </div>
+
+                        {showModalPrevVacc && (
+                          <PreviousVaccinationTickSection
+                            mode="PREGNANT_WOMAN"
+                            compact
+                            alreadyRecordedCodes={Array.from(episodeTdCodes)}
+                            selectedCodes={modalPrevWomanTdCodes}
+                            onChangeSelectedCodes={setModalPrevWomanTdCodes}
+                            saving={busy}
+                            onSave={() =>
+                              handleSavePrevWomanTd(
+                                liveBen,
+                                resolvedEp,
+                                modalPrevWomanTdCodes,
+                                () => {
+                                  setModalPrevWomanTdCodes([]);
+                                  setShowModalPrevVacc(false);
                                 }
-                                className="w-4 h-4 mt-0.5 accent-teal-700"
-                              />
-                              <span className="flex-1">
-                                <span className="block">{svc.serviceName}</span>
-                                {prevRec && (
-                                  <span className="block text-[11px] text-slate-600 font-normal mt-0.5">
-                                    मागील: <strong className="font-mono-tabular">{prevRec.serviceValue}</strong>{' '}
-                                    ({formatDDMMYYYY(prevRec.visitDate)})
-                                  </span>
-                                )}
-                                {alreadyDone && (
-                                  <span className="block text-[11px] text-emerald-700 font-semibold mt-0.5">
-                                    ✓ आज जतन झाले
-                                  </span>
-                                )}
-                              </span>
-                            </label>
-                            {checked && !alreadyDone && (
-                              <div className="space-y-1.5 pl-6">
-                                <input
-                                  value={doseModalAncValue[svc.serviceCode] || ''}
-                                  onChange={(e) =>
-                                    setDoseModalAncValue((p) => ({
-                                      ...p,
-                                      [svc.serviceCode]: e.target.value,
-                                    }))
-                                  }
-                                  placeholder={svc.unit ? `मापन (${svc.unit})` : 'नोंद / तपशील'}
-                                  className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs"
-                                />
-                                {svc.requiresBatchNumber && (
+                              )
+                            }
+                          />
+                        )}
+                      </div>
+
+                      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-3 gap-2.5 text-xs">
+                        {activeMaternalCatalog.map((svc) => {
+                          const isEpisodeTd = svc.serviceCode.startsWith('TD_');
+                          const alreadyDoneToday = alreadyRecordedCodes.has(svc.serviceCode);
+                          const alreadyDoneInEpisode =
+                            isEpisodeTd && episodeTdCodes.has(svc.serviceCode);
+                          const td2NeedsTd1 =
+                            svc.serviceCode === 'TD_2' && !episodeTdCodes.has('TD_1');
+                          const isDisabled =
+                            alreadyDoneToday || alreadyDoneInEpisode || td2NeedsTd1;
+                          const checked = Boolean(doseModalAncChecked[svc.serviceCode]);
+                          const prevRec = prevModalServiceMap.get(svc.serviceCode);
+                          return (
+                            <div
+                              key={svc.serviceCode}
+                              className={`p-3 rounded-xl border space-y-2 ${
+                                alreadyDoneToday || alreadyDoneInEpisode
+                                  ? 'bg-emerald-50/60 border-emerald-200'
+                                  : td2NeedsTd1
+                                    ? 'bg-slate-100 border-slate-200 opacity-75'
+                                    : checked
+                                      ? 'bg-teal-50 border-teal-500'
+                                      : 'bg-white border-slate-200'
+                              }`}
+                            >
+                              <label
+                                className={`flex items-start gap-2 font-medium ${
+                                  isDisabled
+                                    ? 'cursor-not-allowed text-slate-500'
+                                    : 'cursor-pointer text-slate-900'
+                                }`}
+                              >
+                                {td2NeedsTd1 ? (
+                                  <Lock className="w-4 h-4 mt-0.5 text-slate-400 shrink-0" />
+                                ) : (
                                   <input
-                                    value={doseModalAncBatch[svc.serviceCode] || ''}
+                                    type="checkbox"
+                                    disabled={isDisabled}
+                                    checked={alreadyDoneToday || alreadyDoneInEpisode || checked}
+                                    onChange={() =>
+                                      setDoseModalAncChecked((prev) => ({
+                                        ...prev,
+                                        [svc.serviceCode]: !prev[svc.serviceCode],
+                                      }))
+                                    }
+                                    className="w-4 h-4 mt-0.5 accent-teal-700"
+                                  />
+                                )}
+                                <span className="flex-1">
+                                  <span className="block">{svc.serviceName}</span>
+                                  {td2NeedsTd1 && (
+                                    <span className="block text-[11px] text-amber-800 font-normal mt-0.5">
+                                      आधी मागील Td-1 टिक करा — मग Td-2 सक्रिय होईल
+                                    </span>
+                                  )}
+                                  {prevRec && (
+                                    <span
+                                      className={`block text-[11px] font-normal mt-0.5 ${
+                                        isEpisodeTd
+                                          ? 'text-emerald-800 font-semibold'
+                                          : 'text-slate-600'
+                                      }`}
+                                    >
+                                      {isEpisodeTd
+                                        ? `✓ आधी दिलेले: ${
+                                            prevRec.visitDate
+                                              ? formatDDMMYYYY(prevRec.visitDate)
+                                              : 'मागील (दिनांक नाही)'
+                                          }`
+                                        : `मागील: ${prevRec.serviceValue} (${formatDDMMYYYY(prevRec.visitDate)})`}
+                                    </span>
+                                  )}
+                                  {alreadyDoneToday && (
+                                    <span className="block text-[11px] text-emerald-700 font-semibold mt-0.5">
+                                      ✓ आज जतन झाले
+                                    </span>
+                                  )}
+                                </span>
+                              </label>
+                              {checked && !isDisabled && (
+                                <div className="space-y-1.5 pl-6">
+                                  <input
+                                    value={doseModalAncValue[svc.serviceCode] || ''}
                                     onChange={(e) =>
-                                      setDoseModalAncBatch((p) => ({
+                                      setDoseModalAncValue((p) => ({
                                         ...p,
                                         [svc.serviceCode]: e.target.value,
                                       }))
                                     }
-                                    placeholder="बॅच क्र."
-                                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs font-mono-tabular"
+                                    placeholder={svc.unit ? `मापन (${svc.unit})` : 'नोंद / तपशील'}
+                                    className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs"
                                   />
-                                )}
-                              </div>
-                            )}
-                          </div>
-                        );
-                      })}
-                    </div>
-                    <div>
-                      <label className="block text-xs font-medium text-slate-700 mb-1">
-                        सत्र शेरा (ऐच्छिक)
-                      </label>
-                      <input
-                        value={doseModalRemarks}
-                        onChange={(e) => setDoseModalRemarks(e.target.value)}
-                        placeholder={`${liveBen.childName} यांच्या सत्रासंबंधी शेरा`}
-                        className="app-input text-xs"
-                      />
-                    </div>
-                  </>
-                )}
+                                  {svc.requiresBatchNumber && (
+                                    <input
+                                      value={doseModalAncBatch[svc.serviceCode] || ''}
+                                      onChange={(e) =>
+                                        setDoseModalAncBatch((p) => ({
+                                          ...p,
+                                          [svc.serviceCode]: e.target.value,
+                                        }))
+                                      }
+                                      placeholder="बॅच क्र."
+                                      className="w-full bg-white border border-slate-300 rounded px-2.5 py-1.5 text-xs font-mono-tabular"
+                                    />
+                                  )}
+                                </div>
+                              )}
+                            </div>
+                          );
+                        })}
+                      </div>
+                      <div>
+                        <label className="block text-xs font-medium text-slate-700 mb-1">
+                          सत्र शेरा (ऐच्छिक)
+                        </label>
+                        <input
+                          value={doseModalRemarks}
+                          onChange={(e) => setDoseModalRemarks(e.target.value)}
+                          placeholder={`${liveBen.childName} यांच्या सत्रासंबंधी शेरा`}
+                          className="app-input text-xs"
+                        />
+                      </div>
+                    </>
+                  );
+                })()}
               </div>
 
               <div className="px-5 py-3.5 bg-slate-50 border-t border-slate-200 flex flex-wrap items-center justify-between gap-2 shrink-0">

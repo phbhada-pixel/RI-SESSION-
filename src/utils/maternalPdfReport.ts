@@ -1708,9 +1708,11 @@ export async function generateCompletePregnancyPDFBlob(
       match.episodeCode || primaryEpisode?.episodeCode || '-',
       slot.label,
       'दिलेला (Done)',
-      formatDDMMYYYY(match.visitDate || match.sessionDate),
+      match.visitDate || match.sessionDate
+        ? formatDDMMYYYY(match.visitDate || match.sessionDate)
+        : 'मागील (दिनांक नाही)',
       match.batchNumber || '-',
-      `${place.placeText} (${place.sessionCode})`,
+      match.sessionId ? `${place.placeText} (${place.sessionCode})` : 'मागील नोंद',
       match.staffName || '-',
     ];
   });

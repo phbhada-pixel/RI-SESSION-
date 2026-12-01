@@ -61,6 +61,10 @@ import { downloadCompletePregnancyPDF } from '../utils/maternalPdfReport';
 import { maskAadhaar } from '../utils/privacyUtils';
 import { EmptyState } from '../components/EmptyState';
 import { Toast } from '../components/Toast';
+import {
+  PreviousTdCode,
+  PreviousVaccinationTickSection,
+} from '../components/PreviousVaccinationTickSection';
 
 type TabKey = 'SUMMARY' | 'ANC' | 'HRP' | 'IMMUNIZATION' | 'DELIVERY' | 'PNC';
 
@@ -95,6 +99,7 @@ export const MaternalProfilePage: React.FC = () => {
     recordAncVisit,
     saveHighRiskRecord,
     recordMaternalImmunizationAndSupplements,
+    recordPreviousMaternalTdDoses,
     recordMaternalReferral,
     updateMaternalReferralStatus,
     recordDeliveryAndBabies,
@@ -104,6 +109,7 @@ export const MaternalProfilePage: React.FC = () => {
   const today = getTodayIST();
   const [activeTab, setActiveTab] = useState<TabKey>('SUMMARY');
   const [selectedEpisodeId, setSelectedEpisodeId] = useState<string>('');
+  const [prevTdCodes, setPrevTdCodes] = useState<PreviousTdCode[]>([]);
   const [pdfBusy, setPdfBusy] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<{ msg: string; type: 'success' | 'error' }>({
@@ -460,6 +466,23 @@ export const MaternalProfilePage: React.FC = () => {
       : { ok: true };
 
   const activeStaffOptions = db.staff.filter((s) => s.isActive);
+
+  const handleSavePrevTd = async () => {
+    if (!activeEpisode || prevTdCodes.length === 0) return;
+    setSaving(true);
+    try {
+      const saved = await recordPreviousMaternalTdDoses(woman, activeEpisode, prevTdCodes);
+      setPrevTdCodes([]);
+      setToast({
+        msg: `${saved.length} मागील Td डोस जतन झाले (दिनांक आवश्यक नाही) — पुढील Td डोस आता सक्रिय आहे.`,
+        type: 'success',
+      });
+    } catch (err) {
+      setToast({ msg: err instanceof Error ? err.message : 'त्रुटी आली.', type: 'error' });
+    } finally {
+      setSaving(false);
+    }
+  };
 
   const handleDownloadPdf = async () => {
     setPdfBusy(true);
@@ -1744,7 +1767,10 @@ export const MaternalProfilePage: React.FC = () => {
                     <div className="text-slate-500 font-medium">{item.label}</div>
                     {item.rec ? (
                       <div className="font-semibold text-emerald-700">
-                        पूर्ण · {formatDDMMYYYY(item.rec.visitDate || item.rec.sessionDate)}
+                        पूर्ण ·{' '}
+                        {item.rec.visitDate || item.rec.sessionDate
+                          ? formatDDMMYYYY(item.rec.visitDate || item.rec.sessionDate)
+                          : 'मागील लसीकरण (दिनांक नाही)'}
                         {item.rec.batchNumber ? ` (बॅच: ${item.rec.batchNumber})` : ''}
                       </div>
                     ) : (
@@ -1753,6 +1779,22 @@ export const MaternalProfilePage: React.FC = () => {
                   </div>
                 ))}
               </div>
+
+              {/* Previous Td Tick-Mark (No Date Required) */}
+              {activeEpisode && (
+                <PreviousVaccinationTickSection
+                  mode="PREGNANT_WOMAN"
+                  alreadyRecordedCodes={[
+                    ...(td1Rec ? ['TD_1'] : []),
+                    ...(td2Rec ? ['TD_2'] : []),
+                    ...(tdBoosterRec ? ['TD_BOOSTER'] : []),
+                  ]}
+                  selectedCodes={prevTdCodes}
+                  onChangeSelectedCodes={setPrevTdCodes}
+                  saving={saving}
+                  onSave={handleSavePrevTd}
+                />
+              )}
 
               <form onSubmit={handleSaveImmAndSupp} className="app-card app-card-body space-y-4">
                 <h3 className="text-sm font-bold text-slate-900 border-b border-slate-100 pb-2">

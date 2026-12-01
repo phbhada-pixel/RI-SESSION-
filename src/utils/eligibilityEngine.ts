@@ -53,7 +53,9 @@ export function evaluateBeneficiaryEligibility(
         status: 'ADMINISTERED',
         dueDateISO: recommendedDueDate,
         administeredRecord: existing,
-        reasonMarathi: `दिनांक ${formatDDMMYYYY(existing.administeredDate)} रोजी दिलेला`,
+        reasonMarathi: existing.administeredDate
+          ? `दिनांक ${formatDDMMYYYY(existing.administeredDate)} रोजी दिलेला`
+          : 'मागील लसीकरण (दिनांक अज्ञात)',
       });
       continue;
     }
@@ -103,7 +105,11 @@ export function evaluateBeneficiaryEligibility(
         continue;
       }
 
-      if (sch.minIntervalDays && sch.minIntervalDays > 0) {
+      if (
+        sch.minIntervalDays &&
+        sch.minIntervalDays > 0 &&
+        /^\d{4}-\d{2}-\d{2}$/.test(prevRec.administeredDate || '')
+      ) {
         const elapsed = diffDaysISO(prevRec.administeredDate, targetDateISO);
         if (elapsed < sch.minIntervalDays) {
           allDoseResults.push({

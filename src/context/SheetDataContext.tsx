@@ -277,6 +277,15 @@ interface SheetDataContextValue {
       remarks?: string;
     }>
   ) => Promise<void>;
+  recordPreviousChildVaccinations: (
+    beneficiary: Beneficiary,
+    schedules: VaccineSchedule[]
+  ) => Promise<VaccinationRecord[]>;
+  recordPreviousMaternalTdDoses: (
+    beneficiary: Beneficiary,
+    episode: PregnancyEpisode,
+    tdCodes: Array<'TD_1' | 'TD_2' | 'TD_BOOSTER'>
+  ) => Promise<MaternalServiceRecord[]>;
   recordMaternalServices: (
     session: VaccinationSession,
     entries: Array<{
@@ -2214,6 +2223,200 @@ export const SheetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
     });
   };
 
+  const recordPreviousChildVaccinations: SheetDataContextValue['recordPreviousChildVaccinations'] =
+    async (beneficiary, schedules) => {
+      if (schedules.length === 0) return [];
+      let saved: VaccinationRecord[] = [];
+      await withSync(async () => {
+        const { activeDb, activeUser } = requireDbAndUser();
+        const ts = nowISO();
+
+        const existingIds = new Set(
+          activeDb.vaccinationRecords
+            .filter((r) => r.beneficiaryId === beneficiary.id)
+            .map((r) => r.scheduleId)
+        );
+        const ordered = schedules.slice().sort((a, b) => a.doseOrder - b.doseOrder);
+        const newRecords: VaccinationRecord[] = [];
+        const newAudits: AuditLog[] = [];
+
+        for (const sch of ordered) {
+          if (existingIds.has(sch.id)) continue;
+          if (sch.previousDoseId && !existingIds.has(sch.previousDoseId)) {
+            throw new Error(
+              `${sch.doseName} नोंदवण्यापूर्वी त्याचा मागील डोस टिक करणे आवश्यक आहे.`
+            );
+          }
+
+          const recordId = `${beneficiary.id}_${sch.id}`;
+          const rec: VaccinationRecord = {
+            id: recordId,
+            sessionId: '',
+            sessionDate: '',
+            beneficiaryId: beneficiary.id,
+            beneficiaryCode: beneficiary.beneficiaryCode,
+            subcentreId: beneficiary.subcentreId,
+            villageId: beneficiary.villageId,
+            vaccineId: sch.vaccineId,
+            vaccineName: sch.vaccineName,
+            scheduleId: sch.id,
+            doseName: sch.doseName,
+            administeredDate: '',
+            batchNumber: '',
+            staffId: activeUser.id,
+            staffName: activeUser.name,
+            remarks: 'मागील लसीकरण (दिनांक नाही)',
+            createdAt: ts,
+            updatedAt: ts,
+          };
+          existingIds.add(sch.id);
+          newRecords.push(rec);
+          newAudits.push(
+            buildAuditEntry(activeUser, {
+              action: 'मागील लसीकरण नोंदवले (दिनांक नाही)',
+              entityType: 'VACCINATION',
+              recordId,
+              newValue: {
+                beneficiaryCode: beneficiary.beneficiaryCode,
+                doseName: sch.doseName,
+                administeredDate: '',
+                remarks: rec.remarks,
+              },
+            })
+          );
+        }
+
+        if (newRecords.length === 0) return;
+
+        await appendSheetRows(
+          activeDb.spreadsheetId,
+          'vaccinationRecords',
+          newRecords as unknown as Record<string, unknown>[]
+        );
+        await appendSheetRows(
+          activeDb.spreadsheetId,
+          'auditLogs',
+          newAudits as unknown as Record<string, unknown>[]
+        );
+
+        setDb((prev) =>
+          prev
+            ? {
+                ...prev,
+                vaccinationRecords: [...prev.vaccinationRecords, ...newRecords].sort((a, b) =>
+                  a.administeredDate.localeCompare(b.administeredDate)
+                ),
+                auditLogs: [...newAudits, ...prev.auditLogs],
+              }
+            : prev
+        );
+        saved = newRecords;
+      });
+      return saved;
+    };
+
+  const recordPreviousMaternalTdDoses: SheetDataContextValue['recordPreviousMaternalTdDoses'] =
+    async (beneficiary, episode, tdCodes) => {
+      if (tdCodes.length === 0) return [];
+      let saved: MaternalServiceRecord[] = [];
+      await withSync(async () => {
+        const { activeDb, activeUser } = requireDbAndUser();
+        const ts = nowISO();
+
+        const tdOrder: Array<'TD_1' | 'TD_2' | 'TD_BOOSTER'> = ['TD_1', 'TD_2', 'TD_BOOSTER'];
+        const requested = tdOrder.filter((c) => tdCodes.includes(c));
+        const existingEpRecords = activeDb.maternalServiceRecords.filter(
+          (r) =>
+            r.beneficiaryId === beneficiary.id &&
+            (!r.pregnancyEpisodeId || r.pregnancyEpisodeId === episode.id)
+        );
+        const existingCodes = new Set(existingEpRecords.map((r) => r.serviceCode));
+
+        const tdLabels: Record<'TD_1' | 'TD_2' | 'TD_BOOSTER', string> = {
+          TD_1: 'Td-1 लसीकरण',
+          TD_2: 'Td-2 लसीकरण',
+          TD_BOOSTER: 'Td-Booster लसीकरण',
+        };
+
+        const newRecords: MaternalServiceRecord[] = [];
+        const newAudits: AuditLog[] = [];
+
+        for (const code of requested) {
+          if (existingCodes.has(code)) continue;
+          if (code === 'TD_2' && !existingCodes.has('TD_1')) {
+            throw new Error('Td-2 टिक करण्यापूर्वी Td-1 नोंदवलेला असणे आवश्यक आहे.');
+          }
+          const recId = `PREV_${beneficiary.id}_${episode.id}_${code}_${Date.now()}_${Math.random()
+            .toString(36)
+            .slice(2, 5)}`;
+          const rec: MaternalServiceRecord = {
+            id: recId,
+            sessionId: '',
+            sessionDate: '',
+            beneficiaryId: beneficiary.id,
+            beneficiaryCode: beneficiary.beneficiaryCode,
+            pregnancyEpisodeId: episode.id,
+            episodeCode: episode.episodeCode,
+            subcentreId: beneficiary.subcentreId,
+            villageId: beneficiary.villageId,
+            visitDate: '',
+            serviceCode: code,
+            serviceName: tdLabels[code],
+            serviceValue: 'मागील लसीकरण (दिनांक नाही)',
+            batchNumber: '',
+            staffId: activeUser.id,
+            staffName: activeUser.name,
+            remarks: 'मागील लसीकरण टिकमार्क',
+            createdAt: ts,
+            updatedAt: ts,
+          };
+          existingCodes.add(code);
+          newRecords.push(rec);
+          newAudits.push(
+            buildAuditEntry(activeUser, {
+              action: 'मागील Td लसीकरण नोंदवले (दिनांक नाही)',
+              entityType: 'MATERNAL_SERVICE',
+              recordId: recId,
+              newValue: {
+                beneficiaryCode: beneficiary.beneficiaryCode,
+                episodeCode: episode.episodeCode,
+                serviceCode: code,
+                serviceName: rec.serviceName,
+                visitDate: '',
+              },
+            })
+          );
+        }
+
+        if (newRecords.length === 0) return;
+
+        await appendSheetRows(
+          activeDb.spreadsheetId,
+          'maternalServiceRecords',
+          newRecords as unknown as Record<string, unknown>[]
+        );
+        await appendSheetRows(
+          activeDb.spreadsheetId,
+          'auditLogs',
+          newAudits as unknown as Record<string, unknown>[]
+        );
+
+        setDb((prev) =>
+          prev
+            ? {
+                ...prev,
+                maternalServiceRecords: [...prev.maternalServiceRecords, ...newRecords].sort(
+                  (a, b) => a.visitDate.localeCompare(b.visitDate)
+                ),
+                auditLogs: [...newAudits, ...prev.auditLogs],
+              }
+            : prev
+        );
+        saved = newRecords;
+      });
+      return saved;
+    };
+
   const recordMaternalServices: SheetDataContextValue['recordMaternalServices'] = async (
     session,
     entries
@@ -3640,6 +3843,8 @@ export const SheetDataProvider: React.FC<{ children: React.ReactNode }> = ({ chi
         seedStandardNIS,
         seedStarterHierarchy,
         administerVaccineDoses,
+        recordPreviousChildVaccinations,
+        recordPreviousMaternalTdDoses,
         recordMaternalServices,
         saveRiChecklist,
         recordAncVisit,

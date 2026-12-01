@@ -23,9 +23,20 @@ import { SearchableSelect } from '../components/SearchableSelect';
 import { ConfirmModal } from '../components/ConfirmModal';
 import { PageHeader } from '../components/PageHeader';
 import { Toast } from '../components/Toast';
+import {
+  PreviousTdCode,
+  PreviousVaccinationTickSection,
+} from '../components/PreviousVaccinationTickSection';
 
 export const BeneficiaryRegistrationPage: React.FC = () => {
-  const { db, currentUser, registerBeneficiary, updateBeneficiary } = useSheetData();
+  const {
+    db,
+    currentUser,
+    registerBeneficiary,
+    updateBeneficiary,
+    recordPreviousChildVaccinations,
+    recordPreviousMaternalTdDoses,
+  } = useSheetData();
   const navigate = useNavigate();
   const [params] = useSearchParams();
   const editId = params.get('edit');
@@ -77,6 +88,8 @@ export const BeneficiaryRegistrationPage: React.FC = () => {
   const [previousPregnancyHistory, setPreviousPregnancyHistory] = useState('');
   const [previousCaesarean, setPreviousCaesarean] = useState<'Yes' | 'No' | ''>('No');
   const [previousComplications, setPreviousComplications] = useState('');
+  const [prevChildScheduleIds, setPrevChildScheduleIds] = useState<string[]>([]);
+  const [prevWomanTdCodes, setPrevWomanTdCodes] = useState<PreviousTdCode[]>([]);
 
   const [error, setError] = useState('');
   const [confirmOpen, setConfirmOpen] = useState(false);
@@ -290,11 +303,32 @@ export const BeneficiaryRegistrationPage: React.FC = () => {
               }
             : undefined
         );
+        let prevSavedCount = 0;
+        if (beneficiaryType === 'CHILD' && prevChildScheduleIds.length > 0 && db) {
+          const picked = db.vaccineSchedule.filter((s) => prevChildScheduleIds.includes(s.id));
+          const savedPrev = await recordPreviousChildVaccinations(res.beneficiary, picked);
+          prevSavedCount = savedPrev.length;
+        } else if (
+          beneficiaryType === 'PREGNANT_WOMAN' &&
+          res.episode &&
+          prevWomanTdCodes.length > 0
+        ) {
+          const savedPrev = await recordPreviousMaternalTdDoses(
+            res.beneficiary,
+            res.episode,
+            prevWomanTdCodes
+          );
+          prevSavedCount = savedPrev.length;
+        }
         setToast({
           msg:
             beneficiaryType === 'PREGNANT_WOMAN'
-              ? `गरोदर माता नोंदवली! माता आयडी: ${res.beneficiary.beneficiaryCode} · प्रकरण: ${res.episode?.episodeCode || '-'}`
-              : `नवीन बालक लाभार्थी नोंदवला! आयडी: ${res.beneficiary.beneficiaryCode}`,
+              ? `गरोदर माता नोंदवली! माता आयडी: ${res.beneficiary.beneficiaryCode} · प्रकरण: ${res.episode?.episodeCode || '-'}${
+                  prevSavedCount > 0 ? ` · ${prevSavedCount} मागील Td डोस जतन` : ''
+                }`
+              : `नवीन बालक लाभार्थी नोंदवला! आयडी: ${res.beneficiary.beneficiaryCode}${
+                  prevSavedCount > 0 ? ` · ${prevSavedCount} मागील डोस जतन` : ''
+                }`,
           type: 'success',
         });
         setJustRegisteredBen(res.beneficiary);
@@ -324,6 +358,8 @@ export const BeneficiaryRegistrationPage: React.FC = () => {
         setLivingChildren('');
         setPreviousPregnancyHistory('');
         setPreviousComplications('');
+        setPrevChildScheduleIds([]);
+        setPrevWomanTdCodes([]);
       }
       setConfirmOpen(false);
     } catch (err) {
@@ -857,6 +893,28 @@ export const BeneficiaryRegistrationPage: React.FC = () => {
                 />
               </div>
             </div>
+          </div>
+        )}
+
+        {/* Previous Vaccination Tick-Mark Section (New Registration only, Date Not Required) */}
+        {!editId && db && (
+          <div className="pt-4 border-t border-slate-200">
+            {beneficiaryType === 'CHILD' ? (
+              <PreviousVaccinationTickSection
+                mode="CHILD"
+                schedules={db.vaccineSchedule}
+                selectedIds={prevChildScheduleIds}
+                onChangeSelectedIds={setPrevChildScheduleIds}
+                title="आधी घेतलेले लसीकरण टिकमार्क करा (ऐच्छिक — दिनांक आवश्यक नाही)"
+              />
+            ) : (
+              <PreviousVaccinationTickSection
+                mode="PREGNANT_WOMAN"
+                selectedCodes={prevWomanTdCodes}
+                onChangeSelectedCodes={setPrevWomanTdCodes}
+                title="आधी घेतलेले Td लसीकरण टिकमार्क करा (ऐच्छिक — दिनांक आवश्यक नाही)"
+              />
+            )}
           </div>
         )}
 

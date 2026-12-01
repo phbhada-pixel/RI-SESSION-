@@ -175,7 +175,9 @@ export const VaccinationTickMarkSheetPage: React.FC = () => {
       evalSummary.ageOnTargetDateLabel,
       ...evalSummary.allDoseResults.map((res) =>
         res.status === 'ADMINISTERED'
-          ? `✓ ${formatDDMMYYYY(res.administeredRecord?.administeredDate)}`
+          ? res.administeredRecord?.administeredDate
+            ? `✓ ${formatDDMMYYYY(res.administeredRecord.administeredDate)}`
+            : '✓ मागील (दिनांक नाही)'
           : res.status === 'DUE'
             ? 'देय (Due)'
             : '-'
@@ -376,7 +378,9 @@ export const VaccinationTickMarkSheetPage: React.FC = () => {
                           >
                             <Check className="w-3.5 h-3.5 mx-auto" />
                             <div className="text-[10px] font-mono-tabular">
-                              {formatDDMMYYYY(res.administeredRecord?.administeredDate)}
+                              {res.administeredRecord?.administeredDate
+                                ? formatDDMMYYYY(res.administeredRecord.administeredDate)
+                                : 'मागील'}
                             </div>
                           </td>
                         );
